@@ -93,3 +93,13 @@ MEGA-LNS 的 V-record 是候选值集合，不是可提交程序。必须重建�
 - wangjakie strategies：priority-banning crossover
 
 外部实现仅作为算子参考；最终 BKS 必须由本仓库的验证器重新验证。
+
+
+## 2026-12-21 晚更新（search 管线）
+
+- 新工作区 `search/`（已提交）：连续运行 CPU triwalk 长退火（焦点 + 全局）、elfopt kicks、仓库 Rust 引擎 lane、P104-100 GPU 值集 LNS（plateau 游走）、每 10 分钟自动合并公开 frontier kernel、每 15 分钟 ingest 回 BKS。
+- 公开程序合并：124,165 → **124,161**（= 当前公开 frontier 世界第一公开分；LB 榜首 wata=119,366 仍为私有）。
+- 公开长度证明（liuzewen 124,053 / pawekonrad / yashashmathur01）→ `search/work/focus_ids.txt`（171 谜题，-277 证明），两车队都做了 gap-guided 加权（公开实测命中率 1.6×）。
+- archive 池 ~28k 等长变体喂 plateau walking；lineage pool 已同步至 8,891 程序。
+- 重要：`santa ingest` 不加载现有 lineage_pool.json（会覆盖成仅输入文件里的程序）；harvest 现在同时 ingest pool JSON 快照。
+- `santa sched-set` 新子命令可对任意值集调用 Rust 调度器（注意：对 ~200 值的大集合容易失败）。
