@@ -80,6 +80,12 @@ enum Commands {
         #[arg(long, default_value = "all")]
         engine: String,
     },
+    /// Schedule an explicit value set into a program (stdin JSON: {id, values})
+    SchedSet {
+        /// Seconds for the annealing scheduler
+        #[arg(long, default_value_t = 5.0)]
+        budget_secs: f64,
+    },
 }
 
 fn selected_engines(name: &str) -> Result<Vec<Box<dyn OptimizationEngine>>> {
@@ -403,6 +409,44 @@ fn main() -> Result<()> {
 
             let guard = shared.lock().unwrap();
             println!("Final score after optimization: {}", guard.total_score());
+        }
+        Commands::SchedSet { budget_secs } => {
+            use std::io::Read as _;
+            #[derive(serde::Deserialize)]
+            struct SchedReq {
+                id: String,
+                values: Vec<u64>,
+            }
+            let mut req = String::new();
+            std::io::stdin().read_to_string(&mut req)?;
+            let req: SchedReq = serde_json::from_str(&req)?;
+            let puz = puzzles
+                .iter()
+                .find(|p| p.id == req.id)
+                .ok_or_else(|| anyhow::anyhow!("unknown puzzle {}", req.id))?
+                .clone();
+            let mut best: Option<(usize, santa_core::Program)> = None;
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_secs_f64(budget_secs.max(0.1));
+            let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+            while std::time::Instant::now() < deadline {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if let Ok(res) = santa_sched::schedule_value_set(&puz, &req.values, 4000, seed) {
+                    if best.as_ref().is_none_or(|(n, _)| res.program.len() < *n) {
+                        best = Some((res.program.len(), res.program));
+                    }
+                }
+            }
+            match best {
+                Some((n, prog)) => {
+                    santa_core::verify_program(&puz, &prog)?;
+                    println!("SCHED OK {} {}", req.id, n);
+                    println!("{}", santa_core::format_program_json(&prog));
+                }
+                None => {
+                    println!("SCHED FAIL {}", req.id);
+                }
+            }
         }
     }
     Ok(())
