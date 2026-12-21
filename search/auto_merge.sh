@@ -16,6 +16,13 @@ for k in ks:
     os.makedirs(d, exist_ok=True)
     try: subprocess.run(['/tmp/santa_opt/bin/kaggle','kernels','output',ref,'-p',d], capture_output=True, timeout=60)
     except Exception: pass
+# also refresh updated program datasets
+for dref in ['goodpjw2008/santa-2026-dag-lns-programs','viktorbarbarich/santa-2026-value-graph-lns-programs','ghazarosbarseghyan91/santa-2026-program-pool','ozertuu/santa-2026-sota-portfolio-programs','ishankarnick/santa-2026-frontier-programs','sefacicek46/santa-2026-hyperwalk-programs-127988','alexchilton/santa-2026-rudolph-programs']:
+    dd='/tmp/kda/'+dref.replace('/','_')
+    try:
+        if not os.path.exists(dd):
+            subprocess.run(['/tmp/santa_opt/bin/kaggle','datasets','download',dref,'-p',dd,'--unzip'], capture_output=True, timeout=120)
+    except Exception: pass
 P=load_puzzles()
 with best_lock():
     cur=read_submission('work/best.csv')
@@ -24,9 +31,20 @@ with best_lock():
     for l in open('work/archive.jsonl'):
         try: r=json.loads(l); seen.add((r['k'],json.dumps(r['p'],separators=(',',':'))))
         except Exception: pass
-    for f in sorted(glob.glob(outdir+'/*/submission*.csv')):
+    cand_files=sorted(glob.glob(outdir+'/*/submission*.csv'))+sorted(glob.glob('/tmp/kda/*/*.csv'))
+    for f in cand_files:
         try: S=read_submission(f)
-        except Exception: continue
+        except Exception:
+            try: rows=list(csv.DictReader(open(f)))
+            except Exception: continue
+            S={}
+            for row in rows:
+                pid=row.get('id')
+                if not pid: continue
+                for col in ('program','program_after','best_program','prog'):
+                    if col in row and row[col]:
+                        try: S[pid]=json.loads(row[col]); break
+                        except Exception: pass
         for pid,prog in S.items():
             if pid not in P: continue
             try: n=replay(P[pid],prog)
