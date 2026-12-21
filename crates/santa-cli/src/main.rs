@@ -1,11 +1,21 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use rayon::prelude::*;
 use santa_core::{BksVault, analyze_liveness, load_puzzles};
+use santa_engines::cluster_lns::ClusterLnsEngine;
+use santa_engines::lineage_recomb::LineageRecombEngine;
+use santa_engines::reg_triwalk::RegTriwalkEngine;
+use santa_engines::{EngineConfig, OptimizationEngine};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "santa", about = "Santa 2026 Elf Calculator Solver & Portfolio CLI")]
+#[command(
+    name = "santa",
+    about = "Santa 2026 Elf Calculator Solver & Portfolio CLI"
+)]
 struct Cli {
     #[arg(long, default_value = "data/raw/puzzles.csv")]
     puzzles: PathBuf,
@@ -44,6 +54,57 @@ enum Commands {
         #[arg(long)]
         only_at_wall: bool,
     },
+    /// Run the engine portfolio in parallel and commit improvements to the BKS vault
+    Optimize {
+        #[arg(long, default_value_t = 5.0)]
+        budget_secs: f64,
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+        #[arg(long)]
+        family: Option<String>,
+        #[arg(long)]
+        only_at_wall: bool,
+        #[arg(long, default_value_t = 0)]
+        min_len: usize,
+        #[arg(long)]
+        limit_puzzles: Option<usize>,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value = "all")]
+        engine: String,
+    },
+}
+
+fn selected_engines(name: &str) -> Result<Vec<Box<dyn OptimizationEngine>>> {
+    let mut out: Vec<Box<dyn OptimizationEngine>> = Vec::new();
+    match name {
+        "all" => {
+            out.push(Box::new(RegTriwalkEngine));
+            out.push(Box::new(LineageRecombEngine));
+            out.push(Box::new(ClusterLnsEngine));
+        }
+        "triwalk" => out.push(Box::new(RegTriwalkEngine)),
+        "recomb" => out.push(Box::new(LineageRecombEngine)),
+        "lns" => out.push(Box::new(ClusterLnsEngine)),
+        other => bail!("unknown engine '{other}' (expected all, triwalk, recomb, or lns)"),
+    }
+    Ok(out)
+}
+
+fn save_vault_safely(vault: &BksVault, path: &Path) -> Result<()> {
+    let tmp = path.with_extension("csv.tmp");
+    vault.write_submission_csv(&tmp)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+fn hash_id(id: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in id.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }
 
 fn main() -> Result<()> {
@@ -55,7 +116,10 @@ fn main() -> Result<()> {
             let mut vault = BksVault::new(puzzles);
             if cli.bks.exists() {
                 let (v, _) = vault.ingest_submission_csv(&cli.bks, max_slack)?;
-                println!("Loaded existing BKS: {v} valid programs, score = {}", vault.total_score());
+                println!(
+                    "Loaded existing BKS: {v} valid programs, score = {}",
+                    vault.total_score()
+                );
             }
             for path in &inputs {
                 if !path.exists() {
@@ -124,7 +188,10 @@ fn main() -> Result<()> {
             println!(
                 "Puzzles at 48-register wall: {at_48}/1000 ({at_48_steps} total instructions)"
             );
-            println!("{:<16} {:>8} {:>12} {:>10} {:>10}", "Family", "Puzzles", "Instructions", "AvgLen", "At48Wall");
+            println!(
+                "{:<16} {:>8} {:>12} {:>10} {:>10}",
+                "Family", "Puzzles", "Instructions", "AvgLen", "At48Wall"
+            );
             for (fam, (cnt, insns, wall)) in fam_counts {
                 println!(
                     "{:<16} {:>8} {:>12} {:>10.2} {:>10}",
@@ -168,6 +235,119 @@ fn main() -> Result<()> {
                     id, fam, len, nt, peak, s48, r48
                 );
             }
+        }
+        Commands::Optimize {
+            budget_secs,
+            threads,
+            family,
+            only_at_wall,
+            min_len,
+            limit_puzzles,
+            seed,
+            engine,
+        } => {
+            if !budget_secs.is_finite() || budget_secs <= 0.0 {
+                bail!("--budget-secs must be a positive finite number");
+            }
+            let engines = Arc::new(selected_engines(&engine)?);
+            let mut vault = BksVault::new(puzzles);
+            if cli.bks.exists() {
+                let (valid, _) = vault.ingest_submission_csv(&cli.bks, 4)?;
+                println!(
+                    "Loaded BKS: {valid} valid programs, score = {}",
+                    vault.total_score()
+                );
+            }
+            if cli.pool_out.exists() {
+                let (valid, _) = vault.ingest_pool_json(&cli.pool_out, 4)?;
+                println!("Loaded lineage pool: {valid} valid programs");
+            }
+
+            let mut rows = Vec::new();
+            for (id, puz) in &vault.puzzles {
+                let Some(prog) = vault.best_programs.get(id) else {
+                    continue;
+                };
+                if family.as_deref().is_some_and(|f| f != puz.family) {
+                    continue;
+                }
+                if prog.len() < min_len {
+                    continue;
+                }
+                let peak = vault.best_peaks.get(id).copied().unwrap_or(48);
+                if only_at_wall && peak < 48 {
+                    continue;
+                }
+                rows.push((prog.len(), id.clone(), peak));
+            }
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            if let Some(limit) = limit_puzzles {
+                rows.truncate(limit);
+            }
+            println!("Optimizing {} puzzles with engine(s): {engine}", rows.len());
+
+            let mut jobs = Vec::with_capacity(rows.len());
+            for (_, id, _peak) in rows {
+                let puz = vault.puzzles[&id].clone();
+                let best = vault.best_programs[&id].clone();
+                let mut pool = vault.lineage_pool.get(&id).cloned().unwrap_or_default();
+                pool.retain(|p| p != &best);
+                pool.insert(0, best.clone());
+                jobs.push((id, puz, best, pool));
+            }
+
+            let shared = Arc::new(Mutex::new(vault));
+            let bks_path = cli.bks.clone();
+            let per_engine =
+                Duration::from_secs_f64((budget_secs / engines.len() as f64).max(0.001));
+            let thread_pool = if threads == 0 {
+                rayon::ThreadPoolBuilder::new().build()?
+            } else {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()?
+            };
+
+            thread_pool.install(|| {
+                jobs.par_iter().for_each(|(id, puz, _best, lineage)| {
+                    for (idx, eng) in engines.iter().enumerate() {
+                        let config = EngineConfig {
+                            time_budget: per_engine,
+                            seed: seed
+                                .wrapping_add(hash_id(id))
+                                .wrapping_add(idx as u64 * 0x9E37_79B9_7F4A_7C15),
+                            accept_lower_peak_equal_len: true,
+                        };
+                        let Ok(candidates) = eng.optimize(puz, lineage, &config) else {
+                            continue;
+                        };
+                        for cand in candidates {
+                            let mut guard = shared.lock().unwrap();
+                            let old_len = guard.best_programs.get(id).map_or(0, |p| p.len());
+                            let old_peak = guard.best_peaks.get(id).copied().unwrap_or(48);
+                            let Ok(improved) = guard.offer_program(id, cand.program.clone(), 4)
+                            else {
+                                continue;
+                            };
+                            if !improved {
+                                continue;
+                            }
+                            let new_len = guard.best_programs[id].len();
+                            let new_peak = guard.best_peaks.get(id).copied().unwrap_or(48);
+                            println!(
+                                "[IMPROVED] {id}: {old_len} -> {new_len} (peak {old_peak}->{new_peak}) via {}",
+                                cand.engine_name
+                            );
+                            if let Err(e) = save_vault_safely(&guard, &bks_path) {
+                                eprintln!("warning: failed to save {}: {e}", bks_path.display());
+                            }
+                        }
+                    }
+                });
+            });
+
+            let guard = shared.lock().unwrap();
+            println!("Final score after optimization: {}", guard.total_score());
         }
     }
     Ok(())
