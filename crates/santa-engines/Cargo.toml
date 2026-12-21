@@ -1,0 +1,12 @@
+[package]
+name = "santa-engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+santa-core.workspace = true
+santa-sched.workspace = true

@@ -1,0 +1,7 @@
+/target/
+/data/bks/lineage_pool.json
+/data/bks/work/
+/submissions/
+*.log
+*.tmp
+.DS_Store
