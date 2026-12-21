@@ -6,5 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+rand = "0.10.5"
 rustc-hash.workspace = true
 santa-core.workspace = true
+smallvec = "1.16.7"

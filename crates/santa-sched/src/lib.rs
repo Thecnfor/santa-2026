@@ -1,8 +1,10 @@
 use anyhow::{Result, bail};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use santa_core::{
     Insn, Op, Program, Puzzle, ValueDag, ValueDerivation, analyze_liveness, verify_program,
 };
+use smallvec::SmallVec;
 
 #[derive(Debug, Clone)]
 pub struct ScheduleResult {
@@ -176,27 +178,24 @@ pub fn find_all_derivations_in_set(
     map
 }
 
-struct Rng(u64);
+struct Rng(SmallRng);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed)
+        Self(SmallRng::seed_from_u64(seed))
     }
 
     fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        self.0.random::<u64>()
     }
 
     fn below(&mut self, n: usize) -> usize {
+        let _ = SmallVec::<[usize; 4]>::new();
         (self.next_u64() % n as u64) as usize
     }
 
     fn next_f64(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        self.0.random::<f64>()
     }
 
     #[cfg(test)]

@@ -1,27 +1,29 @@
 use crate::{CandidateSolution, EngineConfig, OptimizationEngine};
 use anyhow::Result;
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use santa_core::{
     Op, Program, Puzzle, ValueDag, ValueDerivation, analyze_liveness, verify_program,
 };
-use santa_sched::allocate_registers_for_order;
+use santa_sched::{allocate_registers_for_order, schedule_value_set};
+use smallvec::SmallVec;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy)]
-struct Rng(u64);
+#[derive(Clone)]
+struct Rng(SmallRng);
 impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(SmallRng::seed_from_u64(seed))
+    }
     fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
+        self.0.random::<u64>()
     }
     fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
     fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+        self.0.random::<f64>()
     }
 }
 
@@ -452,7 +454,7 @@ impl State {
     fn prune_targets(&mut self) -> usize {
         let mut closure = None;
         for mode in 0..6 {
-            closure = self.closure_order(&mut Rng(1), mode);
+            closure = self.closure_order(&mut Rng::new(1), mode);
             if closure.is_some() {
                 break;
             }
@@ -579,12 +581,25 @@ impl State {
                 best = Some((result.program, profile.peak_registers));
             }
         }
+        if best.is_none() {
+            let values: Vec<u64> = self
+                .nodes
+                .iter()
+                .filter(|n| n.alive && !n.start)
+                .map(|n| n.value)
+                .collect();
+            if let Ok(res) = schedule_value_set(puzzle, &values, tries.max(2), rng.next()) {
+                if res.program.len() == values.len() && res.peak_registers <= puzzle.registers {
+                    best = Some((res.program, res.peak_registers));
+                }
+            }
+        }
         best
     }
 }
 
-fn pair_values(a: u64, b: u64, limit: u64) -> Vec<u64> {
-    let mut out = Vec::new();
+fn pair_values(a: u64, b: u64, limit: u64) -> SmallVec<[u64; 4]> {
+    let mut out = SmallVec::<[u64; 4]>::new();
     if let Some(v) = Op::Add.eval(a, b, limit) {
         out.push(v);
     }
@@ -893,15 +908,15 @@ impl OptimizationEngine for RegTriwalkEngine {
         lineage_pool: &[Program],
         config: &EngineConfig,
     ) -> Result<Vec<CandidateSolution>> {
-        let mut rng = Rng(config.seed
-            ^ 0x9e3779b97f4a7c15
-            ^ puzzle
-                .id
-                .bytes()
-                .fold(0u64, |a, b| a.rotate_left(1) ^ b as u64));
-        if rng.0 == 0 {
-            rng.0 = 1;
-        }
+        let mut rng = Rng::new(
+            (config.seed
+                ^ 0x9e3779b97f4a7c15
+                ^ puzzle
+                    .id
+                    .bytes()
+                    .fold(0u64, |a, b| a.rotate_left(1) ^ b as u64))
+            .max(1),
+        );
         let deadline = Instant::now() + config.time_budget;
         let mut lineages = Vec::new();
         for program in lineage_pool {
@@ -1126,14 +1141,14 @@ mod tests {
         };
         let mut state = State::new(puzzle.value_limit);
         state.load(&puzzle, &[5, 6], &[]);
-        assert!(state.closure_order(&mut Rng(1), 0).is_some());
+        assert!(state.closure_order(&mut Rng::new(1), 0).is_some());
         let count = state.cost();
         assert!(state.pairs.candidates.contains(&1));
         let five = state.get(5).unwrap();
         assert!(state.drop_if_possible(five));
         assert_eq!(state.cost(), count - 1);
         state.insert(5, false, 0.0);
-        assert!(state.closure_order(&mut Rng(1), 0).is_some());
+        assert!(state.closure_order(&mut Rng::new(1), 0).is_some());
         let cloned = state.clone();
         assert_eq!(cloned.alive_values(), state.alive_values());
         assert_eq!(cloned.cost(), state.cost());
@@ -1158,8 +1173,8 @@ mod tests {
         let dag = dag_for(&puzzle, &program).unwrap();
         let mut state = State::new(puzzle.value_limit);
         state.load(&puzzle, &dag.order, &[]);
-        let _ = state.bridge_rebuild(&mut Rng(9));
-        assert!(state.closure_order(&mut Rng(1), 0).is_some());
-        assert!(state.schedule(&puzzle, &mut Rng(1), 4).is_some());
+        let _ = state.bridge_rebuild(&mut Rng::new(9));
+        assert!(state.closure_order(&mut Rng::new(1), 0).is_some());
+        assert!(state.schedule(&puzzle, &mut Rng::new(1), 4).is_some());
     }
 }

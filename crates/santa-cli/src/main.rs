@@ -309,7 +309,25 @@ fn main() -> Result<()> {
             };
 
             thread_pool.install(|| {
-                jobs.par_iter().for_each(|(id, puz, _best, lineage)| {
+                jobs.par_iter().for_each(|(id, puz, best, lineage)| {
+                    if let Ok(sched_res) = santa_sched::reoptimize_program_schedule(
+                        puz,
+                        best,
+                        64,
+                        seed.wrapping_add(hash_id(id)),
+                    ) {
+                        let mut guard = shared.lock().unwrap();
+                        let old_len = guard.best_programs.get(id).map_or(0, |p| p.len());
+                        let old_peak = guard.best_peaks.get(id).copied().unwrap_or(48);
+                        if let Ok(true) = guard.offer_program(id, sched_res.program, 4) {
+                            let new_len = guard.best_programs[id].len();
+                            let new_peak = guard.best_peaks.get(id).copied().unwrap_or(48);
+                            println!(
+                                "[IMPROVED] {id}: {old_len} -> {new_len} (peak {old_peak}->{new_peak}) via santa_sched"
+                            );
+                            let _ = save_vault_safely(&guard, &bks_path);
+                        }
+                    }
                     for (idx, eng) in engines.iter().enumerate() {
                         let config = EngineConfig {
                             time_budget: per_engine,
