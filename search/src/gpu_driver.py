@@ -12,7 +12,7 @@ import lns_gpu as G
 import cupy as cp
 
 secs, minutes = float(sys.argv[1]), float(sys.argv[2])
-maxc = 5; plateau = 0.3; kmax = 3; maxshare = 6
+maxc = 5; plateau = 0.3; kmax = 3; maxshare = 6; minnodes = 0; maxnodes = 262
 args = sys.argv[3:]
 i = 0
 while i < len(args):
@@ -20,6 +20,8 @@ while i < len(args):
     elif args[i] == '--plateau': plateau = float(args[i+1]); i += 2
     elif args[i] == '--kmax': kmax = int(args[i+1]); i += 2
     elif args[i] == '--maxshare': maxshare = int(args[i+1]); i += 2
+    elif args[i] == '--minnodes': minnodes = int(args[i+1]); i += 2
+    elif args[i] == '--maxnodes': maxnodes = int(args[i+1]); i += 2
     else: i += 1
 
 P = load_puzzles(); BEST = ROOT + "/work/best.csv"
@@ -79,7 +81,7 @@ while time.time() < end:
     try: replay(p, prog0)
     except Exception: prog0 = S[k]
     nodes = G.to_nodes(dict(regs=p.registers, starts=list(p.starts), targets=sorted(set(p.targets)), limit=p.limit), prog0)
-    if len(nodes) > 262:
+    if len(nodes) > maxnodes or len(nodes) < minnodes:
         print(f"[{time.strftime('%H:%M:%S')}] skip {k} nodes={len(nodes)} (too big for 8GB)", flush=True)
         continue
     print(f"[{time.strftime('%H:%M:%S')}] nodes={len(nodes)}", flush=True)

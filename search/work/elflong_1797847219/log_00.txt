@@ -1,3 +1,0 @@
-scored_0183 265 -> 265 evals 10048 acc 2807 strict 0 pair 0 help 2807 rejP 0 rejPs 0 kicks 0 t 300.1
-scored_0321 258 -> 258 evals 23469 acc 6614 strict 0 pair 0 help 6613 rejP 365 rejPs 0 kicks 0 t 300.0
-scored_0269 256 -> 256 evals 6315 acc 1565 strict 0 pair 0 help 1565 rejP 202 rejPs 0 kicks 0 t 300.1

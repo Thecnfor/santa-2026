@@ -1,8 +1,0 @@
-scored_0183 265 -> 265 evals 784 acc 235 strict 0 pair 0 help 235 rejP 0 rejPs 0 kicks 0 t 25.0
-scored_0255 256 -> 256 evals 339 acc 76 strict 0 pair 0 help 76 rejP 1 rejPs 0 kicks 0 t 25.3
-scored_0610 249 -> 249 evals 1249 acc 336 strict 0 pair 0 help 335 rejP 44 rejPs 0 kicks 0 t 25.0
-scored_0690 246 -> 246 evals 734 acc 183 strict 0 pair 0 help 183 rejP 0 rejPs 0 kicks 0 t 25.1
-scored_0075 240 -> 240 evals 788 acc 225 strict 0 pair 0 help 225 rejP 0 rejPs 0 kicks 0 t 25.0
-scored_0163 235 -> 235 evals 398 acc 81 strict 0 pair 0 help 81 rejP 5 rejPs 0 kicks 0 t 25.2
-scored_0087 230 -> 230 evals 427 acc 111 strict 0 pair 0 help 111 rejP 0 rejPs 0 kicks 0 t 25.0
-scored_0511 228 -> 228 evals 1693 acc 487 strict 0 pair 0 help 487 rejP 0 rejPs 0 kicks 0 t 25.0
