@@ -6,6 +6,7 @@ use santa_engines::cluster_lns::ClusterLnsEngine;
 use santa_engines::lineage_recomb::LineageRecombEngine;
 use santa_engines::reg_triwalk::RegTriwalkEngine;
 use santa_engines::{EngineConfig, OptimizationEngine};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -64,6 +65,12 @@ enum Commands {
         family: Option<String>,
         #[arg(long)]
         only_at_wall: bool,
+        /// Restrict optimization to explicit comma-separated puzzle IDs.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// CSV with id,target_len,bks_len,gap; prioritizes the largest proven gaps.
+        #[arg(long)]
+        gap_csv: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
         min_len: usize,
         #[arg(long)]
@@ -241,6 +248,8 @@ fn main() -> Result<()> {
             threads,
             family,
             only_at_wall,
+            only,
+            gap_csv,
             min_len,
             limit_puzzles,
             seed,
@@ -263,8 +272,31 @@ fn main() -> Result<()> {
                 println!("Loaded lineage pool: {valid} valid programs");
             }
 
+            let mut gaps = std::collections::HashMap::new();
+            if let Some(path) = gap_csv {
+                let mut rdr = csv::ReaderBuilder::new().from_path(path)?;
+                for row in rdr.deserialize::<std::collections::BTreeMap<String, String>>() {
+                    let row = row?;
+                    let id = row.get("id").cloned().unwrap_or_default();
+                    let gap = row
+                        .get("gap")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(0);
+                    let target = row
+                        .get("target_len")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if !id.is_empty() {
+                        gaps.insert(id, (gap, target));
+                    }
+                }
+            }
+
             let mut rows = Vec::new();
             for (id, puz) in &vault.puzzles {
+                if !only.is_empty() && !only.iter().any(|wanted| wanted == id) {
+                    continue;
+                }
                 let Some(prog) = vault.best_programs.get(id) else {
                     continue;
                 };
@@ -278,16 +310,21 @@ fn main() -> Result<()> {
                 if only_at_wall && peak < 48 {
                     continue;
                 }
-                rows.push((prog.len(), id.clone(), peak));
+                let (gap, target) = gaps.get(id).copied().unwrap_or((0, 0));
+                rows.push((gap, Reverse(prog.len()), target, id.clone(), peak));
             }
-            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            rows.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
             if let Some(limit) = limit_puzzles {
                 rows.truncate(limit);
             }
             println!("Optimizing {} puzzles with engine(s): {engine}", rows.len());
 
             let mut jobs = Vec::with_capacity(rows.len());
-            for (_, id, _peak) in rows {
+            for (_gap, _, _target, id, _peak) in rows {
                 let puz = vault.puzzles[&id].clone();
                 let best = vault.best_programs[&id].clone();
                 let mut pool = vault.lineage_pool.get(&id).cloned().unwrap_or_default();

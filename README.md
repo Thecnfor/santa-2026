@@ -5,8 +5,22 @@ Kaggle [santa-2026](https://www.kaggle.com/competitions/santa-2026) 比赛工作
 ## 状态
 
 - 比赛：`santa-2026`，截止 2027-01-28 23:59（Featured，$50,000）。
-- CLI：`kaggle --version` → 2.2.5（`uv tool install kaggle --with six`）。
-- 凭证：`~/.kaggle/kaggle.json`，权限 600；已通过 `kaggle competitions list -s santa-2026` 验证。
+- 已验证 BKS：`124,165`，`1000/1000` 个程序有效；32 个谜题达到 48-register wall。
+- 测试：`cargo test --release --workspace`，12/12 通过。
+- 工作区：Rust edition 2024，四个 crate：`santa-core`、`santa-sched`、`santa-engines`、`santa-cli`。
+- 详细现状、已试路径和下一步见 [`HANDOFF.md`](HANDOFF.md)。
+
+## 验证与优化
+
+```bash
+cargo test --release --workspace
+target/release/santa verify
+target/release/santa optimize \
+  --gap-csv data/meta/target_lengths.csv \
+  --budget-secs 8 --threads 12 --limit-puzzles 96
+```
+
+`data/bks/best_submission.csv` 是已验证的 BKS，`data/bks/lineage_pool.json` 是持久化谱系池。不要在未运行 `santa verify` 的情况下提交搜索结果。
 
 ## 数据文件
 

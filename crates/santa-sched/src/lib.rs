@@ -389,7 +389,7 @@ impl Problem {
                 if emitted[vi] {
                     continue;
                 }
-                let unlock = if variant == 2 {
+                let unlock = if variant == 2 || variant == 4 || variant == 5 {
                     self.unlock_count(&emitted, vi) as isize
                 } else {
                     0
@@ -400,15 +400,33 @@ impl Problem {
                     }
                     let freed = usize::from(pending[d.left] <= 1)
                         + usize::from(d.right != d.left && pending[d.right] <= 1);
-                    let pressure_cost = i32::from(pending[k + vi] > 0) - freed as i32;
+                    let creates = usize::from(pending[k + vi] > 0);
+                    let pressure_cost = creates as i32 - freed as i32;
                     let height = self.height[k + vi];
+                    let rem_u = pending[k + vi] as isize;
                     let rank = match variant {
                         0 => pressure_cost as isize * 8 - height,
                         1 => pressure_cost as isize * 3 + height,
                         2 => -(unlock * 2 + height),
-                        _ => 0,
+                        4 => {
+                            // Sethi-Ullman / HyperWalk mode 3 min-live-delta pebbling
+                            pressure_cost as isize * 100 + if rem_u == 0 { -60 } else { rem_u * 3 }
+                                - unlock * 4
+                                + vi as isize / 16
+                        }
+                        5 => {
+                            // Randomized Sethi-Ullman pebbling (mode 4)
+                            pressure_cost as isize * 100 + if rem_u == 0 { -60 } else { rem_u * 3 }
+                                - unlock * 4
+                                + (rng.below(24) as isize)
+                        }
+                        6 => {
+                            // Shortest-span / input-order preserving with pressure tie-break
+                            (vi as isize) * 4 + pressure_cost as isize * 12
+                        }
+                        _ => pressure_cost as isize * 4 + (rng.below(16) as isize),
                     };
-                    let tie = if variant < 3 {
+                    let tie = if variant == 0 || variant == 1 || variant == 4 || variant == 6 {
                         vi as u64
                     } else {
                         rng.next_u64()
@@ -748,6 +766,183 @@ impl Problem {
         }
         bail!("no one-step rematerialization can remove the register wall")
     }
+
+    /// HyperWalk-style dynamic rematerialization rescue (`emitWithRemat`):
+    /// Evicts farthest-next-use rematerializable values when all registers are occupied,
+    /// and recomputes them from live parents using at most `max_extra` extra instructions.
+    fn emit_with_remat(
+        &self,
+        puzzle: &Puzzle,
+        state: &State,
+        max_extra: usize,
+    ) -> Result<ScheduleResult> {
+        if max_extra == 0 {
+            bail!("max_extra is 0");
+        }
+        let n = state.order.len();
+        let k = self.starts.len();
+        let r_max = puzzle.registers;
+        let total_nodes = k + self.ops.len();
+
+        let mut use_pos: Vec<Vec<usize>> = vec![Vec::new(); total_nodes];
+        for (step, &vi) in state.order.iter().enumerate() {
+            let d = self.ops[vi][state.deriv[vi]];
+            use_pos[d.left].push(step);
+            if d.right != d.left {
+                use_pos[d.right].push(step);
+            }
+        }
+
+        let next_use = |node: usize, after_step: usize| -> Option<usize> {
+            let u = &use_pos[node];
+            let idx = u.partition_point(|&s| s <= after_step);
+            u.get(idx).copied()
+        };
+
+        let mut reg_of: Vec<Option<u8>> = vec![None; total_nodes];
+        let mut occ: Vec<Option<usize>> = vec![None; r_max];
+        for (i, &v) in self.starts.iter().enumerate() {
+            if let Some(s) = (0..k).find(|&idx| self.starts[idx] == v) {
+                if reg_of[s].is_none() && !use_pos[s].is_empty() {
+                    reg_of[s] = Some(i as u8);
+                    occ[i] = Some(s);
+                }
+            }
+        }
+
+        let find_live_der =
+            |node: usize, reg_of: &[Option<u8>], occ: &[Option<usize>]| -> Option<(Op, u8, u8)> {
+                if node < k {
+                    return None;
+                }
+                let vi = node - k;
+                if self.values[vi] == 1 {
+                    if let Some(r) = (0..r_max).find(|&r| occ[r].is_some()) {
+                        return Some((Op::Div, r as u8, r as u8));
+                    }
+                }
+                for d in &self.ops[vi] {
+                    if let (Some(r1), Some(r2)) = (reg_of[d.left], reg_of[d.right]) {
+                        return Some((d.op, r1, r2));
+                    }
+                }
+                None
+            };
+
+        let mut prog = Vec::with_capacity(n + max_extra);
+        let mut extra = 0usize;
+
+        for (step, &vi) in state.order.iter().enumerate() {
+            let d = self.ops[vi][state.deriv[vi]];
+            let a = d.left;
+            let b = d.right;
+
+            for need in [a, b] {
+                if reg_of[need].is_some() {
+                    continue;
+                }
+                extra += 1;
+                if extra > max_extra {
+                    bail!("exceeded max_extra rematerializations");
+                }
+                let Some((rop, p1, p2)) = find_live_der(need, &reg_of, &occ) else {
+                    bail!("cannot rematerialize evicted operand");
+                };
+                let dst = if let Some(r) = (0..r_max).find(|&r| occ[r].is_none()) {
+                    r as u8
+                } else {
+                    let mut best_r = None;
+                    let mut far = 0usize;
+                    for r in 0..r_max {
+                        let Some(v) = occ[r] else { continue };
+                        if v == a
+                            || v == b
+                            || Some(v) == occ[p1 as usize]
+                            || Some(v) == occ[p2 as usize]
+                        {
+                            continue;
+                        }
+                        let Some(nu) = next_use(v, step) else {
+                            best_r = Some(r);
+                            break;
+                        };
+                        if nu > far {
+                            far = nu;
+                            best_r = Some(r);
+                        }
+                    }
+                    let Some(ev_r) = best_r else {
+                        bail!("no register available to evict for remat");
+                    };
+                    if let Some(ev_node) = occ[ev_r] {
+                        reg_of[ev_node] = None;
+                    }
+                    occ[ev_r] = None;
+                    ev_r as u8
+                };
+                prog.push(Insn::new(rop, p1, p2, dst));
+                reg_of[need] = Some(dst);
+                occ[dst as usize] = Some(need);
+            }
+
+            let r1 = reg_of[a].ok_or_else(|| anyhow::anyhow!("missing r1"))?;
+            let r2 = reg_of[b].ok_or_else(|| anyhow::anyhow!("missing r2"))?;
+            if next_use(a, step).is_none() {
+                occ[r1 as usize] = None;
+                reg_of[a] = None;
+            }
+            if b != a && next_use(b, step).is_none() {
+                occ[r2 as usize] = None;
+                reg_of[b] = None;
+            }
+
+            let dst = if let Some(r) = (0..r_max).find(|&r| occ[r].is_none()) {
+                r as u8
+            } else {
+                let mut best_r = None;
+                let mut best_score = -1isize;
+                for r in 0..r_max {
+                    let Some(v) = occ[r] else { continue };
+                    let Some(nu) = next_use(v, step) else {
+                        best_r = Some(r);
+                        break;
+                    };
+                    let remat_bonus = if find_live_der(v, &reg_of, &occ).is_some() {
+                        100_000isize
+                    } else {
+                        0
+                    };
+                    let sc = remat_bonus + nu as isize;
+                    if sc > best_score {
+                        best_score = sc;
+                        best_r = Some(r);
+                    }
+                }
+                let Some(ev_r) = best_r else {
+                    bail!("no register available to evict at step {step}");
+                };
+                if let Some(ev_node) = occ[ev_r] {
+                    reg_of[ev_node] = None;
+                }
+                occ[ev_r] = None;
+                ev_r as u8
+            };
+
+            prog.push(Insn::new(d.op, r1, r2, dst));
+            let out_node = k + vi;
+            if next_use(out_node, step).is_some() {
+                reg_of[out_node] = Some(dst);
+                occ[dst as usize] = Some(out_node);
+            }
+        }
+
+        let _ = verify_program(puzzle, &prog)?;
+        let peak_registers = analyze_liveness(puzzle, &prog)?.peak_registers;
+        Ok(ScheduleResult {
+            program: prog,
+            peak_registers,
+        })
+    }
 }
 
 fn best_schedule(
@@ -817,11 +1012,14 @@ pub fn reoptimize_program_schedule(
     Ok(best)
 }
 
-/// Schedules a value set, inserting one rematerialized instruction if the peak is 49.
+/// Schedules a value set, inserting 1..2 rematerialized instructions if direct scheduling overflows.
 pub fn schedule_with_remat(puzzle: &Puzzle, values: &[u64], seed: u64) -> Result<ScheduleResult> {
-    let (problem, state, pressure) = best_schedule(puzzle, values, 0, seed)?;
+    let (problem, state, pressure) = best_schedule(puzzle, values, 64, seed)?;
     if pressure.peak <= puzzle.registers {
         return problem.finish(puzzle, &state);
+    }
+    if let Ok(res) = problem.emit_with_remat(puzzle, &state, 2) {
+        return Ok(res);
     }
     if pressure.peak != puzzle.registers + 1 {
         bail!(

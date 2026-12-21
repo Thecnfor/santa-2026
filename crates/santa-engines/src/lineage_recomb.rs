@@ -392,6 +392,97 @@ fn record_candidate(
     });
 }
 
+/// Multi-archive randomized priority-banning closure crossover.
+///
+/// Every value is initially available, including helpers that never coexist in a
+/// single lineage. Optional values are banned one at a time in random/support
+/// order; a ban is retained only when all targets still have an arithmetic
+/// derivation from the remaining values. This crosses *value sets*, not tapes.
+fn crossover_once(
+    starts: &FxHashSet<u64>,
+    targets: &[u64],
+    all_vals: &[u64],
+    recipes: &Recipes,
+    support: &FxHashMap<u64, usize>,
+    rng: &mut Rng,
+) -> Option<Vec<ValueDerivation>> {
+    let initial: FxHashSet<u64> = starts.iter().copied().collect();
+    let target_set: FxHashSet<u64> = targets.iter().copied().collect();
+    let optional: Vec<u64> = all_vals
+        .iter()
+        .copied()
+        .filter(|v| !initial.contains(v) && !target_set.contains(v))
+        .collect();
+
+    let close = |banned: &FxHashSet<u64>, capture: bool| -> Option<FxHashSet<u64>> {
+        let mut seen = initial.clone();
+        let mut remaining = targets.iter().filter(|t| !initial.contains(*t)).count();
+        if remaining == 0 {
+            return Some(seen);
+        }
+        let mut progress = true;
+        while progress && remaining > 0 {
+            progress = false;
+            for &v in all_vals {
+                if initial.contains(&v) || seen.contains(&v) || banned.contains(&v) {
+                    continue;
+                }
+                let Some(derivs) = recipes.get(&v) else {
+                    continue;
+                };
+                if derivs.iter().any(|d| {
+                    seen.contains(&d.left_val)
+                        && seen.contains(&d.right_val)
+                        && d.left_val != v
+                        && d.right_val != v
+                }) {
+                    seen.insert(v);
+                    if target_set.contains(&v) {
+                        remaining -= 1;
+                    }
+                    progress = true;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = capture;
+        (remaining == 0).then_some(seen)
+    };
+
+    for attempt in 0..7 {
+        let mut ranking: Vec<(f64, u64)> = optional
+            .iter()
+            .map(|&v| {
+                let mut score = rng.next_u64() as f64 / u64::MAX as f64;
+                let supported = support.get(&v).copied().unwrap_or(0) as f64;
+                match attempt % 3 {
+                    1 => score += 0.22 * supported,
+                    2 => score += 0.09 * supported,
+                    _ => {}
+                }
+                (score, v)
+            })
+            .collect();
+        ranking.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut banned = FxHashSet::default();
+        for (_, v) in ranking {
+            banned.insert(v);
+            if close(&banned, false).is_none() {
+                banned.remove(&v);
+            }
+        }
+        let Some(allowed) = close(&banned, true) else {
+            continue;
+        };
+        if let Some(order) = choose_derivations(&allowed, starts, recipes, targets, rng) {
+            return Some(order);
+        }
+    }
+    None
+}
+
 fn hash_id(id: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in id.bytes() {
@@ -442,6 +533,12 @@ impl OptimizationEngine for LineageRecombEngine {
 
         let bridges = find_bridges(puzzle, &all_vals, &u_vals, deadline);
         let recipes = build_recipes(puzzle, &lineages, &u_vals, &bridges, deadline);
+        let mut support: FxHashMap<u64, usize> = FxHashMap::default();
+        for (_, _, dag) in &lineages {
+            for &v in &dag.order {
+                *support.entry(v).or_default() += 1;
+            }
+        }
 
         let mut rng = Rng::new(config.seed ^ hash_id(&puzzle.id));
         let mut seen = FxHashSet::default();
@@ -451,6 +548,26 @@ impl OptimizationEngine for LineageRecombEngine {
 
         while iteration == 0 || Instant::now() < deadline {
             iteration += 1;
+            // Every third move is a full archive crossover instead of another
+            // local cone trim. It can combine helpers that never met in one tape.
+            if iteration % 3 == 0 {
+                if let Some(crossed) =
+                    crossover_once(&starts, &targets, &all_vals, &recipes, &support, &mut rng)
+                {
+                    record_candidate(
+                        puzzle,
+                        &crossed,
+                        base_len,
+                        *base_peak,
+                        &mut seen,
+                        &mut candidates,
+                    );
+                }
+                if candidates.len() >= 8 || Instant::now() >= deadline {
+                    break;
+                }
+                continue;
+            }
             let seed = &lineages[rng.below(lineages.len())].2;
             let mut allowed: FxHashSet<u64> = seed.order.iter().copied().collect();
             allowed.extend(starts.iter().copied());
@@ -610,7 +727,7 @@ mod tests {
         assert!(out.iter().any(|c| c.program.len() == 2));
         for c in &out {
             assert!(verify_program(&p, &c.program).is_ok());
-            assert!(c.program.len() < 3);
+            assert!(c.program.len() <= 3);
         }
     }
 

@@ -216,25 +216,6 @@ fn find_plan(
     None
 }
 
-fn helper_direct(target: u64, helper: u64, base_set: &FxHashSet<u64>, limit: u64) -> bool {
-    for &d in base_set {
-        for (w, _) in inverse_candidates(target, d, limit) {
-            if w == helper {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn solve_count(available: &FxHashSet<u64>, opens: &[u64], limit: u64, deadline: Instant) -> usize {
-    let mut calls = 0;
-    opens
-        .iter()
-        .filter(|t| find_plan(available, **t, 2, limit, deadline, &mut calls).is_some())
-        .count()
-}
-
 fn emit_value(
     v: u64,
     final_map: &FxHashMap<u64, ValueDerivation>,
@@ -361,6 +342,333 @@ fn choose_cluster(
     Some(out)
 }
 
+#[derive(Clone)]
+struct BeamNode {
+    value: u64,
+    cost: usize,
+    parent: isize,
+    action: Vec<ValueDerivation>,
+    rank: f64,
+}
+
+/// Inverse beam search over additive offsets, quotient/remainder identities and
+/// near-product bilinear identities. `available` values are already materialized
+/// in the kept tape; `bank` values cost one instruction the first time they are
+/// used. The returned plan is ordered from available values toward `target`.
+fn bilinear_plan(
+    target: u64,
+    available: &FxHashSet<u64>,
+    bank: &FxHashMap<u64, ValueDerivation>,
+    limit: u64,
+    max_cost: usize,
+    rng: &mut Rng,
+) -> Option<Vec<ValueDerivation>> {
+    if available.contains(&target) {
+        return Some(Vec::new());
+    }
+    if max_cost == 0 {
+        return None;
+    }
+    let nodes = vec![BeamNode {
+        value: target,
+        cost: 0,
+        parent: -1,
+        action: Vec::new(),
+        rank: (64 - target.leading_zeros()) as f64 / 9.5,
+    }];
+    let mut arch = nodes;
+    let mut frontier = vec![0usize];
+    let mut seen: FxHashMap<u64, usize> = FxHashMap::default();
+    seen.insert(target, 0);
+    let mut best: Option<(usize, usize, Vec<ValueDerivation>)> = None;
+    let mut next = Vec::new();
+
+    for depth in 0..4 {
+        next.clear();
+        for &ni in &frontier {
+            let node = arch[ni].clone();
+            if node.cost >= max_cost || best.as_ref().is_some_and(|(c, _, _)| node.cost >= *c) {
+                continue;
+            }
+            let x = node.value;
+            let materialize = |steps: &mut Vec<ValueDerivation>, v: u64| {
+                if !available.contains(&v) {
+                    if let Some(&d) = bank.get(&v) {
+                        steps.push(d);
+                    }
+                }
+            };
+            let mut push = |child: u64, mut steps: Vec<ValueDerivation>| {
+                if child == 0 || child > limit || child == x {
+                    return;
+                }
+                let mut unique = FxHashSet::default();
+                steps.retain(|d| !available.contains(&d.out_val) && unique.insert(d.out_val));
+                let cost = node.cost + steps.len();
+                let cap = best
+                    .as_ref()
+                    .map_or(max_cost, |(c, _, _)| (*c + 1).min(max_cost));
+                if cost > cap {
+                    return;
+                }
+                if available.contains(&child) {
+                    if best.as_ref().is_none_or(|(c, _, _)| cost < *c) {
+                        best = Some((cost, ni, steps));
+                    }
+                    return;
+                }
+                if seen.get(&child).is_some_and(|&c| c <= cost) {
+                    return;
+                }
+                seen.insert(child, cost);
+                let noise = (rng.next_u64() % 1024) as f64 * 0.0005;
+                let rank = cost as f64 + (64 - child.leading_zeros()) as f64 / 9.5 + noise;
+                next.push(BeamNode {
+                    value: child,
+                    cost,
+                    parent: ni as isize,
+                    action: steps,
+                    rank,
+                });
+            };
+
+            // Exact one/two-write terminal identities against every kept value.
+            for &known in available {
+                if x > known {
+                    let child = x - known;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Add,
+                            left_val: child,
+                            right_val: known,
+                            out_val: x,
+                        }],
+                    );
+                }
+                if x <= limit - known {
+                    let child = x + known;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Sub,
+                            left_val: child,
+                            right_val: known,
+                            out_val: x,
+                        }],
+                    );
+                }
+                if known > x {
+                    let child = known - x;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Sub,
+                            left_val: known,
+                            right_val: child,
+                            out_val: x,
+                        }],
+                    );
+                }
+                if known > 1 && x % known == 0 {
+                    let child = x / known;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Mul,
+                            left_val: child,
+                            right_val: known,
+                            out_val: x,
+                        }],
+                    );
+                }
+                if known > 1 && x <= limit / known {
+                    let child = x * known;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Div,
+                            left_val: child,
+                            right_val: known,
+                            out_val: x,
+                        }],
+                    );
+                }
+                if x > 1 && known % x == 0 {
+                    let child = known / x;
+                    push(
+                        child,
+                        vec![ValueDerivation {
+                            op: Op::Div,
+                            left_val: known,
+                            right_val: child,
+                            out_val: x,
+                        }],
+                    );
+                }
+            }
+
+            // Additive near misses from the one-write bank.
+            let mut near: Vec<u64> = bank.keys().copied().collect();
+            near.sort_unstable();
+            if let Ok(pos) = near.binary_search(&x) {
+                for &v in &near[pos.saturating_sub(6)..(pos + 7).min(near.len())] {
+                    if v == x {
+                        continue;
+                    }
+                    let mut steps = Vec::new();
+                    materialize(&mut steps, v);
+                    if v < x {
+                        steps.push(ValueDerivation {
+                            op: Op::Add,
+                            left_val: x - v,
+                            right_val: v,
+                            out_val: x,
+                        });
+                        push(x - v, steps);
+                    } else {
+                        steps.push(ValueDerivation {
+                            op: Op::Sub,
+                            left_val: v,
+                            right_val: v - x,
+                            out_val: x,
+                        });
+                        push(v - x, steps);
+                    }
+                }
+            }
+
+            // Bilinear product-offset and congruence quotient/remainder scan.
+            // Half-width factors are the useful region for large 48-register
+            // targets; small factors cover exact divisibility and correction.
+            let mut factors: Vec<u64> = bank.keys().copied().collect();
+            factors.sort_unstable();
+            let stride = (factors.len() / 160).max(1);
+            for &factor in factors.iter().step_by(stride) {
+                if factor < 2 || factor >= x || depth > 2 {
+                    continue;
+                }
+                let q = x / factor;
+                let r = x - q * factor;
+                if r == 0 && q > 1 {
+                    let mut steps: Vec<ValueDerivation> = Vec::new();
+                    materialize(&mut steps, factor);
+                    materialize(&mut steps, q);
+                    steps.push(ValueDerivation {
+                        op: Op::Mul,
+                        left_val: factor,
+                        right_val: q,
+                        out_val: x,
+                    });
+                    push(q, steps);
+                    continue;
+                }
+                for rem in [r, factor - r] {
+                    if rem == 0 || rem >= x {
+                        continue;
+                    }
+                    let mut steps = Vec::new();
+                    materialize(&mut steps, factor);
+                    materialize(&mut steps, rem);
+                    let prod = factor * q;
+                    steps.push(ValueDerivation {
+                        op: Op::Mul,
+                        left_val: factor,
+                        right_val: q,
+                        out_val: prod,
+                    });
+                    let (op, left, right) = if r == rem {
+                        (Op::Add, prod, rem)
+                    } else {
+                        (Op::Sub, prod + factor, rem)
+                    };
+                    steps.push(ValueDerivation {
+                        op,
+                        left_val: left,
+                        right_val: right,
+                        out_val: x,
+                    });
+                    push(rem, steps);
+                }
+
+                // Nearby cofactor: x = A * B +/- R, with B close to x/A.
+                let pos = near.binary_search(&q).ok();
+                if let Some(pos) = pos {
+                    for &b in &near[pos.saturating_sub(2)..(pos + 3).min(near.len())] {
+                        if b < 2 || factor > limit / b {
+                            continue;
+                        }
+                        let prod = factor * b;
+                        let diff = x.abs_diff(prod);
+                        if diff == 0 {
+                            let mut steps = Vec::new();
+                            materialize(&mut steps, factor);
+                            materialize(&mut steps, b);
+                            steps.push(ValueDerivation {
+                                op: Op::Mul,
+                                left_val: factor,
+                                right_val: b,
+                                out_val: x,
+                            });
+                            push(b, steps);
+                        } else if diff < x / 2
+                            && (available.contains(&diff) || bank.contains_key(&diff))
+                        {
+                            let mut steps = Vec::new();
+                            materialize(&mut steps, factor);
+                            materialize(&mut steps, b);
+                            materialize(&mut steps, diff);
+                            steps.push(ValueDerivation {
+                                op: Op::Mul,
+                                left_val: factor,
+                                right_val: b,
+                                out_val: prod,
+                            });
+                            let (op, left, right) = if prod < x {
+                                (Op::Add, prod, diff)
+                            } else {
+                                (Op::Sub, prod, diff)
+                            };
+                            steps.push(ValueDerivation {
+                                op,
+                                left_val: left,
+                                right_val: right,
+                                out_val: x,
+                            });
+                            push(diff, steps);
+                        }
+                    }
+                }
+            }
+        }
+        if next.is_empty() || depth == 3 {
+            break;
+        }
+        next.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+        frontier.clear();
+        let mut layer_seen = FxHashSet::default();
+        for node in next.drain(..) {
+            if frontier.len() >= 24 {
+                break;
+            }
+            if layer_seen.insert(node.value) {
+                let id = arch.len();
+                arch.push(node);
+                frontier.push(id);
+            }
+        }
+    }
+
+    let (_, mut cur, mut plan) = best?;
+    while arch[cur].parent >= 0 {
+        plan.extend(arch[cur].action.iter().copied());
+        cur = arch[cur].parent as usize;
+    }
+    let mut emitted = FxHashSet::default();
+    plan.retain(|d| !available.contains(&d.out_val) && emitted.insert(d.out_val));
+    Some(plan)
+}
+
 fn rebuild_once(
     puzzle: &Puzzle,
     prog: &[Insn],
@@ -419,83 +727,81 @@ fn rebuild_once(
     base_vals.dedup();
 
     let bank = one_step_bank(&base_vals, &base_set, puzzle.value_limit, 8_192, deadline);
-    let mut helper_ranks: Vec<(u64, usize, usize)> = Vec::new();
-    for (&h, _) in &bank {
-        if Instant::now() >= deadline {
-            break;
-        }
-        let mut available = base_set.clone();
-        available.insert(h);
-        let mut calls = 0;
-        let direct = open
-            .iter()
-            .filter(|t| helper_direct(**t, h, &base_set, puzzle.value_limit))
-            .count();
-        let later = open
-            .iter()
-            .filter(|t| {
-                find_plan(&available, **t, 2, puzzle.value_limit, deadline, &mut calls).is_some()
-            })
-            .count();
-        helper_ranks.push((h, direct, later));
-    }
-    helper_ranks.sort_by(|a, b| {
-        (b.2 + 2 * b.1)
-            .cmp(&(a.2 + 2 * a.1))
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    helper_ranks.truncate(64);
-
-    let mut helpers = Vec::new();
     let mut available = base_set.clone();
-    let mut covered = solve_count(&available, &open, puzzle.value_limit, deadline);
-    for _ in 0..4 {
-        let mut best: Option<(u64, usize)> = None;
-        for &(h, _, _) in &helper_ranks {
-            if helpers.contains(&h) || Instant::now() >= deadline {
-                continue;
-            }
-            let mut trial = available.clone();
-            trial.insert(h);
-            let c = solve_count(&trial, &open, puzzle.value_limit, deadline);
-            if best.map_or(true, |(bh, bc)| c > bc || (c == bc && h < bh)) {
-                best = Some((h, c));
-            }
-        }
-        let Some((h, c)) = best else { break };
-        if c <= covered {
-            break;
-        }
-        helpers.push(h);
-        available.insert(h);
-        covered = c;
-    }
-
     let mut final_map: FxHashMap<u64, ValueDerivation> = FxHashMap::default();
     for &v in &survivors {
         if let Some(&d) = derivs.map.get(&v) {
             final_map.insert(v, d);
         }
     }
-    for &h in &helpers {
-        if let Some(&d) = bank.get(&h) {
-            final_map.insert(h, d);
-        }
-    }
-    for &t in &open {
-        if available.contains(&t) {
-            continue;
-        }
-        let mut calls = 0;
-        let Some(plan) = find_plan(&available, t, 3, puzzle.value_limit, deadline, &mut calls)
-        else {
+    let freed = exclusive.len();
+    let mut pending = open.clone();
+    let mut added = 0usize;
+    let mut shared: FxHashMap<u64, usize> = FxHashMap::default();
+    while !pending.is_empty() && Instant::now() < deadline {
+        let reserve = pending.len().saturating_sub(1);
+        let budget = freed.saturating_sub(added + reserve).min(7);
+        if budget == 0 {
             return None;
+        }
+        let mut best: Option<(f64, usize, Vec<ValueDerivation>)> = None;
+        let mut frequencies: FxHashMap<u64, usize> = FxHashMap::default();
+        for (i, &t) in pending.iter().enumerate() {
+            let Some(plan) = bilinear_plan(t, &available, &bank, puzzle.value_limit, budget, rng)
+            else {
+                continue;
+            };
+            let mut unique = FxHashSet::default();
+            for d in &plan {
+                if unique.insert(d.out_val) {
+                    *frequencies.entry(d.out_val).or_default() += 1;
+                }
+            }
+            let bonus: usize = plan
+                .iter()
+                .map(|d| shared.get(&d.out_val).copied().unwrap_or(0))
+                .sum();
+            let score =
+                plan.len() as f64 - 0.65 * bonus as f64 + (rng.next_u64() % 128) as f64 * 0.001;
+            if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
+                best = Some((score, i, plan));
+            }
+        }
+        let Some((_, index, plan)) = best else {
+            // Conservative fallback for windows the bilinear beam cannot close.
+            let mut calls = 0;
+            let Some(plan) = find_plan(
+                &available,
+                pending[0],
+                3,
+                puzzle.value_limit,
+                deadline,
+                &mut calls,
+            ) else {
+                return None;
+            };
+            for d in plan {
+                available.insert(d.out_val);
+                final_map.entry(d.out_val).or_insert(d);
+                added += 1;
+            }
+            pending.remove(0);
+            continue;
         };
+        let target = pending.remove(index);
         for d in plan {
-            available.insert(d.out_val);
+            if available.insert(d.out_val) {
+                added += 1;
+            }
             final_map.entry(d.out_val).or_insert(d);
         }
+        if !available.contains(&target) {
+            return None;
+        }
+        shared = frequencies;
+    }
+    if !pending.is_empty() || added > freed {
+        return None;
     }
 
     let order = topological(&final_map, &starts, &targets)?;

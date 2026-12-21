@@ -81,11 +81,7 @@ impl Op {
                 a / b
             }
         };
-        if v >= 1 && v <= limit {
-            Some(v)
-        } else {
-            None
-        }
+        if v >= 1 && v <= limit { Some(v) } else { None }
     }
 }
 
@@ -100,7 +96,12 @@ pub struct Insn {
 impl Insn {
     #[inline]
     pub const fn new(op: Op, src1: u8, src2: u8, dst: u8) -> Self {
-        Self { op, src1, src2, dst }
+        Self {
+            op,
+            src1,
+            src2,
+            dst,
+        }
     }
 }
 
@@ -142,30 +143,62 @@ pub struct Puzzle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyError {
     TooManyInstructions(usize),
-    BadRegister { step: usize, reg: u8, max_regs: usize },
-    EmptyRegister { step: usize, reg: u8 },
-    InvalidArithmetic { step: usize, op: Op, a: u64, b: u64, limit: u64 },
-    MissingTargets { count: usize, first_missing: u64 },
+    BadRegister {
+        step: usize,
+        reg: u8,
+        max_regs: usize,
+    },
+    EmptyRegister {
+        step: usize,
+        reg: u8,
+    },
+    InvalidArithmetic {
+        step: usize,
+        op: Op,
+        a: u64,
+        b: u64,
+        limit: u64,
+    },
+    MissingTargets {
+        count: usize,
+        first_missing: u64,
+    },
 }
 
 impl std::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             VerifyError::TooManyInstructions(n) => write!(f, "program length {n} exceeds 4096"),
-            VerifyError::BadRegister { step, reg, max_regs } => {
-                write!(f, "step {step}: register {reg} out of bounds (0..{max_regs})")
+            VerifyError::BadRegister {
+                step,
+                reg,
+                max_regs,
+            } => {
+                write!(
+                    f,
+                    "step {step}: register {reg} out of bounds (0..{max_regs})"
+                )
             }
             VerifyError::EmptyRegister { step, reg } => {
                 write!(f, "step {step}: reading empty register {reg}")
             }
-            VerifyError::InvalidArithmetic { step, op, a, b, limit } => {
+            VerifyError::InvalidArithmetic {
+                step,
+                op,
+                a,
+                b,
+                limit,
+            } => {
                 write!(
                     f,
                     "step {step}: invalid arithmetic {a} {} {b} (limit {limit})",
                     op.as_char()
                 )
             }
-            VerifyError::MissingTargets { count, first_missing } => {
+            VerifyError::MissingTargets {
+                count,
+                first_missing,
+            } => {
                 write!(f, "missing {count} target(s), e.g. {first_missing}")
             }
         }
@@ -175,7 +208,10 @@ impl std::fmt::Display for VerifyError {
 impl std::error::Error for VerifyError {}
 
 /// Exact competition referee. Returns the vector of values produced at each instruction step.
-pub fn verify_program(puzzle: &Puzzle, prog: &[Insn]) -> std::result::Result<Vec<u64>, VerifyError> {
+pub fn verify_program(
+    puzzle: &Puzzle,
+    prog: &[Insn],
+) -> std::result::Result<Vec<u64>, VerifyError> {
     if prog.len() > MAX_INSTRUCTIONS {
         return Err(VerifyError::TooManyInstructions(prog.len()));
     }
@@ -204,10 +240,16 @@ pub fn verify_program(puzzle: &Puzzle, prog: &[Insn]) -> std::result::Result<Vec
         let a = regs[ins.src1 as usize];
         let b = regs[ins.src2 as usize];
         if a == 0 {
-            return Err(VerifyError::EmptyRegister { step, reg: ins.src1 });
+            return Err(VerifyError::EmptyRegister {
+                step,
+                reg: ins.src1,
+            });
         }
         if b == 0 {
-            return Err(VerifyError::EmptyRegister { step, reg: ins.src2 });
+            return Err(VerifyError::EmptyRegister {
+                step,
+                reg: ins.src2,
+            });
         }
         let Some(v) = ins.op.eval(a, b, puzzle.value_limit) else {
             return Err(VerifyError::InvalidArithmetic {
@@ -441,7 +483,10 @@ pub fn load_puzzles(puzzles_csv: &Path, families_csv: Option<&Path>) -> Result<V
         let starting_values: Vec<u64> = serde_json::from_str(&rec[1])?;
         let targets: Vec<u64> = serde_json::from_str(&rec[2])?;
         let value_limit: u64 = rec[3].parse()?;
-        let registers: usize = rec.get(4).and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_REGISTERS);
+        let registers: usize = rec
+            .get(4)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(DEFAULT_REGISTERS);
         let family = fam_map
             .get(&id)
             .cloned()
@@ -499,7 +544,12 @@ impl BksVault {
     /// Offers a candidate program for `puzzle_id`.
     /// Accepts it into `best_programs` if it is strictly shorter OR equal length with strictly lower peak register pressure.
     /// Also adds it to `lineage_pool` if its value set is distinct and within `best_len + max_slack`.
-    pub fn offer_program(&mut self, puzzle_id: &str, prog: Program, max_slack: usize) -> Result<bool> {
+    pub fn offer_program(
+        &mut self,
+        puzzle_id: &str,
+        prog: Program,
+        max_slack: usize,
+    ) -> Result<bool> {
         let Some(puz) = self.puzzles.get(puzzle_id) else {
             bail!("unknown puzzle id: {puzzle_id}");
         };
@@ -517,7 +567,8 @@ impl BksVault {
         };
 
         if improved {
-            self.best_programs.insert(puzzle_id.to_string(), prog.clone());
+            self.best_programs
+                .insert(puzzle_id.to_string(), prog.clone());
             self.best_peaks.insert(puzzle_id.to_string(), peak);
         }
 
@@ -536,7 +587,11 @@ impl BksVault {
         Ok(improved)
     }
 
-    pub fn ingest_submission_csv(&mut self, csv_path: &Path, max_slack: usize) -> Result<(usize, usize)> {
+    pub fn ingest_submission_csv(
+        &mut self,
+        csv_path: &Path,
+        max_slack: usize,
+    ) -> Result<(usize, usize)> {
         let mut rdr = csv::ReaderBuilder::new()
             .flexible(true)
             .from_path(csv_path)
@@ -553,11 +608,15 @@ impl BksVault {
         for row in rdr.records() {
             let Ok(rec) = row else { continue };
             let Some(id) = rec.get(id_idx) else { continue };
-            let Some(p_str) = rec.get(prog_idx) else { continue };
+            let Some(p_str) = rec.get(prog_idx) else {
+                continue;
+            };
             if !self.puzzles.contains_key(id) {
                 continue;
             }
-            let Ok(prog) = parse_program_json(p_str) else { continue };
+            let Ok(prog) = parse_program_json(p_str) else {
+                continue;
+            };
             if let Ok(imp) = self.offer_program(id, prog, max_slack) {
                 valid += 1;
                 if imp {
@@ -568,7 +627,11 @@ impl BksVault {
         Ok((valid, improved))
     }
 
-    pub fn ingest_pool_json(&mut self, json_path: &Path, max_slack: usize) -> Result<(usize, usize)> {
+    pub fn ingest_pool_json(
+        &mut self,
+        json_path: &Path,
+        max_slack: usize,
+    ) -> Result<(usize, usize)> {
         let file = File::open(json_path)
             .with_context(|| format!("failed to open pool JSON {}", json_path.display()))?;
         let reader = BufReader::new(file);
@@ -636,10 +699,7 @@ mod tests {
             value_limit: 20,
             registers: 48,
         };
-        let prog = vec![
-            Insn::new(Op::Add, 0, 1, 2),
-            Insn::new(Op::Mul, 1, 2, 3),
-        ];
+        let prog = vec![Insn::new(Op::Add, 0, 1, 2), Insn::new(Op::Mul, 1, 2, 3)];
         let vals = verify_program(&p, &prog).expect("valid program");
         assert_eq!(vals, vec![5, 15]);
         let prof = analyze_liveness(&p, &prog).expect("liveness");
