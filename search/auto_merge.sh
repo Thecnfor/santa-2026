@@ -20,8 +20,7 @@ for k in ks:
 for dref in ['goodpjw2008/santa-2026-dag-lns-programs','viktorbarbarich/santa-2026-value-graph-lns-programs','ghazarosbarseghyan91/santa-2026-program-pool','ozertuu/santa-2026-sota-portfolio-programs','ishankarnick/santa-2026-frontier-programs','sefacicek46/santa-2026-hyperwalk-programs-127988','alexchilton/santa-2026-rudolph-programs']:
     dd='/tmp/kda/'+dref.replace('/','_')
     try:
-        if not os.path.exists(dd):
-            subprocess.run(['/tmp/santa_opt/bin/kaggle','datasets','download',dref,'-p',dd,'--unzip'], capture_output=True, timeout=120)
+        subprocess.run(['/tmp/santa_opt/bin/kaggle','datasets','download',dref,'-p',dd,'--unzip','--force'], capture_output=True, timeout=120)
     except Exception: pass
 P=load_puzzles()
 with best_lock():
