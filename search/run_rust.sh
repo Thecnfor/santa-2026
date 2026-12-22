@@ -2,7 +2,6 @@
 cd /srv/workspace/santa-2026/search
 PY=/tmp/santa_opt/bin/python
 while true; do
-  # snapshot current best and pool for the Rust engines
   $PY - <<'PYEOF'
 import csv, json
 r=list(csv.DictReader(open('work/best.csv')))

@@ -24,7 +24,6 @@ for k in ks:
     os.makedirs(d, exist_ok=True)
     try: subprocess.run(['/tmp/santa_opt/bin/kaggle','kernels','output',ref,'-p',d], capture_output=True, timeout=60)
     except Exception: pass
-# also refresh updated program datasets
 for dref in ['goodpjw2008/santa-2026-dag-lns-programs','viktorbarbarich/santa-2026-value-graph-lns-programs','ghazarosbarseghyan91/santa-2026-program-pool','ozertuu/santa-2026-sota-portfolio-programs','ishankarnick/santa-2026-frontier-programs','sefacicek46/santa-2026-hyperwalk-programs-127988','alexchilton/santa-2026-rudolph-programs']:
     dd='/tmp/kda/'+dref.replace('/','_')
     try:

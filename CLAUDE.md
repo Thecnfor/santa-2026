@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Kaggle `santa-2026` ("The Elf Calculator") solver: synthesize the shortest valid arithmetic program per puzzle (1,000 scored puzzles, 48 registers, ops `+ - * /`, values `1..=value_limit`, max 4096 instructions). Score = total instructions across all puzzles (lower is better). Current verified BKS: 124,165 (1000/1000 valid); gold target `< 121,935`. See `ARCHITECTURE.md` for the competition/algorithm design and `HANDOFF.md` for current status, tried dead-ends, and next steps (both in Chinese/English; keep them updated when status changes).
+Kaggle `santa-2026` ("The Elf Calculator") solver: synthesize the shortest valid arithmetic program per puzzle (1,000 scored puzzles, 48 registers, ops `+ - * /`, values `1..=value_limit`, max 4096 instructions). Score = total instructions across all puzzles (lower is better). Current verified BKS: 124,146 (1000/1000 valid); public leaderboard top 119,119, gold cutoff ~121,787. See `ARCHITECTURE.md` for the competition/algorithm design and `HANDOFF.md` for current status and tried dead-ends (both in Chinese/English; keep them updated when status changes).
 
 ## Commands
 
@@ -12,7 +12,7 @@ Kaggle `santa-2026` ("The Elf Calculator") solver: synthesize the shortest valid
 # Build (binary: target/release/santa)
 cargo build --release
 
-# Full test suite (12 tests currently)
+# Full test suite
 cargo test --release --workspace
 
 # Run a single test
@@ -28,8 +28,7 @@ target/release/santa atlas --top 30 [--only-at-wall]
 target/release/santa optimize \
   --gap-csv data/meta/target_lengths.csv \
   --budget-secs 8 --threads 12 --limit-puzzles 96 --seed 42
-# Useful flags: --engine all|triwalk|recomb|lns, --only id1,id2, --family F,
-#               --only-at-wall, --min-len N
+# Flags: --engine all|triwalk|recomb|lns, --only id1,id2, --family F, --only-at-wall, --min-len N
 
 # Ingest external verified programs (CSV or JSON) into BKS + lineage pool
 target/release/santa ingest path/to/candidates.csv
@@ -59,7 +58,7 @@ Key invariant: every engine works on value sets / derivations, and every candida
 
 - `data/raw/puzzles.csv` — 1000 scored puzzles (`id,starting_values,targets,value_limit,registers`; JSON arrays). `practice_puzzles.csv` (200 rows), `sample_submission.csv` (20 MB) alongside.
 - `data/bks/best_submission.csv` — verified BKS (`id,program`; program is JSON array of `[op, src1, src2, dst]`). Tracked in git.
-- `data/bks/lineage_pool.json` — persisted per-puzzle pool of up to 32 distinct valid programs (BKS + `max_slack` slack). Tracked in git.
+- `data/bks/lineage_pool.json` — persisted per-puzzle pool of distinct valid programs. Tracked in git.
 - `data/meta/target_lengths.csv` — `id,target_len,bks_len,gap`; gap = proven remaining gap used for `--gap-csv` prioritization. `families.csv` (`id,fam`), `register_pressure.csv` (precomputed liveness per BKS).
 - `scripts/hyperwalk_io.py` — pfmt export and R/V-record import. V-records are candidate value sets, not programs — they must be rebuilt, scheduled, and re-verified before ingest.
 
