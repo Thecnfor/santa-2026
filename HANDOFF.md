@@ -103,3 +103,12 @@ MEGA-LNS 的 V-record 是候选值集合，不是可提交程序。必须重建�
 - archive 池 ~28k 等长变体喂 plateau walking；lineage pool 已同步至 8,891 程序。
 - 重要：`santa ingest` 不加载现有 lineage_pool.json（会覆盖成仅输入文件里的程序）；harvest 现在同时 ingest pool JSON 快照。
 - `santa sched-set` 新子命令可对任意值集调用 Rust 调度器（注意：对 ~200 值的大集合容易失败）。
+
+
+## 2026-12-22 上午更新（公开前沿已到极限）
+
+- 目前 BKS = **124,147**（verify 1000/1000），= 公开 Kaggle frontier 第一（铜牌线）。今日公开前沿 124,165 → 124,147，全部由 automerge 自动吸收。
+- **全量公开扫描**：下载全部 697 个 santa-2026 kernel 输出，合并 465 个 submission 文件 → **0 个更短程序**；+6359 等长变体入 archive。我们已在真正的公开 frontier 上。
+- 讨论区共识（可复核）：多个团队 >1000 CPU-h 验证 124,147 为深度局部最优——triwalk/vglns/hyperwalk/mega_lns/CP-SAT 重组/E-graph/NRPA/学习启发式/2-op GPU sniper/window superopt 全部 0 收益。
+- 本机机器搜索 17h+（triwalk 长退火 600s×数百次、elfopt kicks、GPU LNS 双 worker ~2.7 亿迭代、GPU (2,2)-split 全 1000 谜题 sweep、CP-SAT 大并集重组、co_beam 全新构造）全部 0 严格收益。
+- 结论：120,000（榜前 ~4 私有水平）用公开方法/本机算力不可达；继续跑 automerge 等公开前沿下探 + 车队保底。
