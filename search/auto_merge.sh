@@ -9,7 +9,15 @@ import kaggle, json, subprocess, os, glob, sys, csv, time
 sys.path.insert(0,'src')
 from elf import load_puzzles, read_submission, replay, best_lock
 api=kaggle.KaggleApi(); api.authenticate()
-ks=api.kernels_list(competition='santa-2026', sort_by='dateRun', page_size=25)
+def _list_retry(fn, **kw):
+    import time as _t
+    for attempt in range(5):
+        try: return fn(**kw)
+        except Exception as e:
+            print(f"[{_t.strftime('%H:%M:%S')}] kaggle api err ({type(e).__name__}), retry {attempt+1}", flush=True)
+            _t.sleep(30 * (attempt + 1))
+    return []
+ks=_list_retry(api.kernels_list, competition='santa-2026', sort_by='dateRun', page_size=25)
 outdir='/tmp/kauto'; os.makedirs(outdir, exist_ok=True)
 for k in ks:
     ref=k.ref; d=os.path.join(outdir, ref.replace('/','_'))
@@ -68,5 +76,5 @@ with best_lock():
             g.write(f"{int(time.time())},automerge,{sum(len(v) for v in cur.values())}\n")
 print(f"[{time.strftime('%H:%M:%S')}] automerge sweep: wins={wins} variants={variants} base={base}", flush=True)
 PYEOF
-  sleep 600
+  sleep 1200
 done
